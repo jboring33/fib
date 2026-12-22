@@ -2,9 +2,10 @@
 fib.py — Standalone Fibonacci A-B-C Tactical Pacing & Profit-Taking App
 -----------------------------------------------------------------------
 Self-contained Streamlit app for charting a user-entered ticker, setting
-A-B-C pivots, and reviewing 3-tier extension targets (0.618 / 1.000 / 1.618)
-alongside retracement and invalidation levels.
+A-B-C pivots, and reviewing 0.618 / 1.000 extension targets alongside
+user-selectable retracement and invalidation levels.
 
+Includes Guided (step-by-step) and Quick modes.
 No config.json, no cross-repo imports, and no default ticker lists.
 """
 
@@ -21,6 +22,15 @@ PERIOD_OPTIONS = {
     "2Y": "2y",
     "5Y": "5y",
 }
+
+RETRACE_RATIOS = {
+    "0.382": 0.382,
+    "0.500": 0.500,
+    "0.618": 0.618,
+    "0.786 (Invalidation)": 0.786,
+}
+
+DEFAULT_RETRACE_SELECTION = ["0.500", "0.618", "0.786 (Invalidation)"]
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -68,7 +78,7 @@ def compute_abc_levels(
     direction: str,
 ) -> dict:
     """
-    Compute A-B-C retracements and extension targets.
+    Compute A-B-C retracements and 0.618 / 1.000 extension targets.
 
     - Bullish impulse (A -> B up, C pullback):
         Extension targets project upward from C using |B - A|.
@@ -77,33 +87,88 @@ def compute_abc_levels(
         Extension targets project downward from C using |A - B|.
     """
     leg_ab = abs(price_b - price_a)
-    if direction == "Bullish (A Low -> B High -> C Pullback)":
+    is_bull = direction.startswith("Bullish")
+
+    if is_bull:
         ext_0618 = price_c + 0.618 * leg_ab
         ext_1000 = price_c + 1.000 * leg_ab
-        ext_1618 = price_c + 1.618 * leg_ab
-        ret_0382 = price_b - 0.382 * leg_ab
-        ret_0500 = price_b - 0.500 * leg_ab
-        ret_0618 = price_b - 0.618 * leg_ab
-        ret_0786 = price_b - 0.786 * leg_ab
+        retracements = {
+            "0.382": price_b - 0.382 * leg_ab,
+            "0.500": price_b - 0.500 * leg_ab,
+            "0.618": price_b - 0.618 * leg_ab,
+            "0.786 (Invalidation)": price_b - 0.786 * leg_ab,
+        }
     else:
         ext_0618 = price_c - 0.618 * leg_ab
         ext_1000 = price_c - 1.000 * leg_ab
-        ext_1618 = price_c - 1.618 * leg_ab
-        ret_0382 = price_b + 0.382 * leg_ab
-        ret_0500 = price_b + 0.500 * leg_ab
-        ret_0618 = price_b + 0.618 * leg_ab
-        ret_0786 = price_b + 0.786 * leg_ab
+        retracements = {
+            "0.382": price_b + 0.382 * leg_ab,
+            "0.500": price_b + 0.500 * leg_ab,
+            "0.618": price_b + 0.618 * leg_ab,
+            "0.786 (Invalidation)": price_b + 0.786 * leg_ab,
+        }
 
     return {
         "leg_ab": leg_ab,
         "ext_0618": ext_0618,
         "ext_1000": ext_1000,
-        "ext_1618": ext_1618,
-        "ret_0382": ret_0382,
-        "ret_0500": ret_0500,
-        "ret_0618": ret_0618,
-        "ret_0786": ret_0786,
+        "retracements": retracements,
     }
+
+
+def render_guided_workflow(
+    ticker_entered: bool,
+    df_ready: bool,
+    direction: str,
+    snap_mode: str,
+    selected_retraces: list,
+    price_a: float | None,
+    price_b: float | None,
+    price_c: float | None,
+    invalidation_val: float | None,
+) -> None:
+    """Render a compact 6-step guided coach and sanity checks."""
+    is_bull = direction.startswith("Bullish")
+    structure_ok = False
+    structure_note = "Load a ticker to verify A-B-C structure."
+
+    if price_a is not None and price_b is not None and price_c is not None:
+        if is_bull:
+            structure_ok = (price_b > price_a) and (price_c >= price_a)
+            structure_note = (
+                "Looks clean: B > A and C holds above A."
+                if structure_ok
+                else "Check pivots: bullish setups usually have B > A and C >= A (otherwise re-anchor)."
+            )
+        else:
+            structure_ok = (price_b < price_a) and (price_c <= price_a)
+            structure_note = (
+                "Looks clean: B < A and C stays below A."
+                if structure_ok
+                else "Check pivots: bearish setups usually have B < A and C <= A (otherwise re-anchor)."
+            )
+
+    with st.expander("Guided Workflow (60-Second Routine)", expanded=True):
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
+        c1.markdown(f"**1. Ticker**\n\n{'Done' if df_ready else 'Pending'}")
+        c2.markdown(f"**2. Direction**\n\n{'Bullish' if is_bull else 'Bearish'}")
+        c3.markdown(f"**3. A-B-C Dates**\n\n{'Set' if df_ready else 'Waiting'}")
+        c4.markdown(f"**4. Snap Mode**\n\n{snap_mode.split(' ')[0]}")
+        c5.markdown(f"**5. Retraces**\n\n{len(selected_retraces)} selected")
+        c6.markdown(f"**6. Check Gate**\n\nConfirm `app.py` regime")
+
+        st.markdown(
+            "- **A (Impulse Start):** Prior swing low (bullish) or high (bearish) after a base/flush.\n"
+            "- **B (Impulse End):** Peak/trough of the first thrust before momentum stalls.\n"
+            "- **C (Anchor/Pullback):** Where the counter-move settles; use **High/Low (Auto)** consistently unless wicks are noisy.\n"
+            "- **Discipline Rule:** Confirm your regime/cash-park gate in `app.py` before pacing entries or trims."
+        )
+
+        if ticker_entered and df_ready and invalidation_val is not None:
+            if structure_ok:
+                st.success(f"{structure_note} Watch **0.786 invalidation** near **${invalidation_val:.2f}**.")
+            else:
+                st.warning(structure_note)
 
 
 def build_chart(
@@ -116,7 +181,7 @@ def build_chart(
     date_c: pd.Timestamp,
     price_c: float,
     levels: dict,
-    show_retracements: bool,
+    selected_retraces: list,
     show_extensions: bool,
 ) -> go.Figure:
     fig = go.Figure()
@@ -160,7 +225,6 @@ def build_chart(
         ext_lines = [
             ("Ext 0.618 (Tier 1)", levels["ext_0618"], "#10b981", "dot"),
             ("Ext 1.000 (Tier 2)", levels["ext_1000"], "#3b82f6", "dash"),
-            ("Ext 1.618 (Tier 3)", levels["ext_1618"], "#8b5cf6", "solid"),
         ]
         for label, val, color, dash in ext_lines:
             fig.add_hline(
@@ -172,22 +236,25 @@ def build_chart(
                 annotation_position="right",
             )
 
-    if show_retracements:
-        ret_lines = [
-            ("Ret 0.382", levels["ret_0382"], "#94a3b8", "dot"),
-            ("Ret 0.500", levels["ret_0500"], "#64748b", "dot"),
-            ("Ret 0.618", levels["ret_0618"], "#eab308", "dash"),
-            ("Ret 0.786 (Invalidation)", levels["ret_0786"], "#ef4444", "dash"),
-        ]
-        for label, val, color, dash in ret_lines:
-            fig.add_hline(
-                y=val,
-                line_dash=dash,
-                line_color=color,
-                line_width=1.2,
-                annotation_text=f"{label}: ${val:.2f}",
-                annotation_position="left",
-            )
+    ret_styles = {
+        "0.382": ("#94a3b8", "dot"),
+        "0.500": ("#64748b", "dot"),
+        "0.618": ("#eab308", "dash"),
+        "0.786 (Invalidation)": ("#ef4444", "dash"),
+    }
+    for key in selected_retraces:
+        if key not in levels["retracements"]:
+            continue
+        val = levels["retracements"][key]
+        color, dash = ret_styles.get(key, ("#94a3b8", "dot"))
+        fig.add_hline(
+            y=val,
+            line_dash=dash,
+            line_color=color,
+            line_width=1.3,
+            annotation_text=f"Ret {key}: ${val:.2f}",
+            annotation_position="left",
+        )
 
     fig.update_layout(
         title=f"{ticker} — Fibonacci A-B-C Tactical Chart",
@@ -205,15 +272,26 @@ def main() -> None:
     st.set_page_config(page_title="Fibonacci A-B-C Pacing (fib.py)", layout="wide")
     st.title("Fibonacci A-B-C Tactical Chart (Standalone)")
     st.caption(
-        "Enter any ticker to chart, set A-B-C pivots, and review 3-tier profit/exit levels. "
+        "Enter any ticker to chart, set A-B-C pivots, and review 0.618 / 1.000 profit targets. "
         "Decoupled from MP config.json and trend modules."
     )
 
     if "session_tickers" not in st.session_state:
         st.session_state["session_tickers"] = []
 
+    # Sidebar: Workflow mode toggle
+    st.sidebar.header("Workflow Mode")
+    workflow_mode = st.sidebar.radio(
+        "Execution Style",
+        options=["Guided (Step-by-Step)", "Quick Method"],
+        index=0,
+        help="Guided shows the 6-step coach and structure checks; Quick Method hides coaching for fast chart checks.",
+    )
+    is_guided = workflow_mode.startswith("Guided")
+
     # Sidebar: ticker entry & chart horizon
-    st.sidebar.header("Ticker & Data")
+    st.sidebar.markdown("---")
+    st.sidebar.header("1. Ticker & Data")
     ticker_input = st.sidebar.text_input(
         "Ticker Symbol",
         value="",
@@ -233,7 +311,22 @@ def main() -> None:
     period = PERIOD_OPTIONS[period_label]
 
     if not ticker_input:
-        st.info("Type a ticker symbol in the sidebar (for example, `SPY`, `QQQ`, `VUG`, or `IAU`) to load price data and set your A-B-C pivots.")
+        if is_guided:
+            render_guided_workflow(
+                ticker_entered=False,
+                df_ready=False,
+                direction="Bullish",
+                snap_mode="High / Low (Auto)",
+                selected_retraces=DEFAULT_RETRACE_SELECTION,
+                price_a=None,
+                price_b=None,
+                price_c=None,
+                invalidation_val=None,
+            )
+        st.info(
+            "Step 1: Type a ticker symbol in the sidebar (for example, `SPY`, `QQQ`, `VUG`, or `IAU`) "
+            "to load price data and set your A-B-C pivots."
+        )
         return
 
     with st.spinner(f"Fetching {period_label} history for {ticker_input}..."):
@@ -253,7 +346,7 @@ def main() -> None:
 
     # Sidebar: A-B-C pivot selection
     st.sidebar.markdown("---")
-    st.sidebar.header("A-B-C Pivots")
+    st.sidebar.header("2–4. A-B-C Pivots")
     direction = st.sidebar.radio(
         "Impulse Direction",
         options=[
@@ -307,22 +400,45 @@ def main() -> None:
     else:
         price_a, price_b, price_c = default_p_a, default_p_b, default_p_c
 
+    # Sidebar: Levels selection
     st.sidebar.markdown("---")
-    show_extensions = st.sidebar.checkbox("Show Extension Targets (0.618 / 1.0 / 1.618)", value=True)
-    show_retracements = st.sidebar.checkbox("Show Retracement & Invalidation Lines", value=True)
+    st.sidebar.header("5. Levels Display")
+    show_extensions = st.sidebar.checkbox("Show Extension Targets (0.618 / 1.000)", value=True)
+    selected_retraces = st.sidebar.multiselect(
+        "Retracement Levels",
+        options=list(RETRACE_RATIOS.keys()),
+        default=DEFAULT_RETRACE_SELECTION,
+    )
+
+    levels = compute_abc_levels(price_a, price_b, price_c, direction)
+    invalidation_val = levels["retracements"].get("0.786 (Invalidation)")
+
+    if is_guided:
+        render_guided_workflow(
+            ticker_entered=True,
+            df_ready=True,
+            direction=direction,
+            snap_mode=snap_mode,
+            selected_retraces=selected_retraces,
+            price_a=price_a,
+            price_b=price_b,
+            price_c=price_c,
+            invalidation_val=invalidation_val,
+        )
 
     # Top KPI summary
     last_close = float(df["Close"].iloc[-1])
     prev_close = float(df["Close"].iloc[-2]) if len(df) >= 2 else last_close
     pct_change = ((last_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
 
-    levels = compute_abc_levels(price_a, price_b, price_c, direction)
-
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(f"{ticker_input} Last Close", f"${last_close:.2f}", f"{pct_change:+.2f}%")
     m2.metric("Pivot A / B / C", f"${price_a:.2f} / ${price_b:.2f} / ${price_c:.2f}")
     m3.metric("A-B Leg Size", f"${levels['leg_ab']:.2f}")
-    m4.metric("Invalidation (0.786 Ret)", f"${levels['ret_0786']:.2f}")
+    m4.metric(
+        "Invalidation (0.786 Ret)",
+        f"${invalidation_val:.2f}" if invalidation_val is not None else "N/A",
+    )
 
     # Chart
     fig = build_chart(
@@ -335,7 +451,7 @@ def main() -> None:
         date_c=ts_c,
         price_c=price_c,
         levels=levels,
-        show_retracements=show_retracements,
+        selected_retraces=selected_retraces,
         show_extensions=show_extensions,
     )
     st.plotly_chart(fig, use_container_width=True)
@@ -344,23 +460,36 @@ def main() -> None:
     col_left, col_right = st.columns(2)
 
     with col_left:
-        st.subheader("3-Tier Profit / Extension Targets")
+        st.subheader("Profit / Extension Targets")
         ext_rows = [
-            {"Tier": "Tier 1 (0.618)", "Level ($)": round(levels["ext_0618"], 2), "vs Last (%)": round((levels["ext_0618"] / last_close - 1) * 100, 2)},
-            {"Tier": "Tier 2 (1.000)", "Level ($)": round(levels["ext_1000"], 2), "vs Last (%)": round((levels["ext_1000"] / last_close - 1) * 100, 2)},
-            {"Tier": "Tier 3 (1.618)", "Level ($)": round(levels["ext_1618"], 2), "vs Last (%)": round((levels["ext_1618"] / last_close - 1) * 100, 2)},
+            {
+                "Tier": "Tier 1 (0.618)",
+                "Level ($)": round(levels["ext_0618"], 2),
+                "vs Last (%)": round((levels["ext_0618"] / last_close - 1) * 100, 2),
+            },
+            {
+                "Tier": "Tier 2 (1.000)",
+                "Level ($)": round(levels["ext_1000"], 2),
+                "vs Last (%)": round((levels["ext_1000"] / last_close - 1) * 100, 2),
+            },
         ]
         st.dataframe(pd.DataFrame(ext_rows), hide_index=True, use_container_width=True)
 
     with col_right:
-        st.subheader("Retracement & Risk Levels")
-        ret_rows = [
-            {"Level": "0.382 Retracement", "Price ($)": round(levels["ret_0382"], 2)},
-            {"Level": "0.500 Retracement", "Price ($)": round(levels["ret_0500"], 2)},
-            {"Level": "0.618 Retracement", "Price ($)": round(levels["ret_0618"], 2)},
-            {"Level": "0.786 Invalidation", "Price ($)": round(levels["ret_0786"], 2)},
-        ]
-        st.dataframe(pd.DataFrame(ret_rows), hide_index=True, use_container_width=True)
+        st.subheader("Selected Retracement & Risk Levels")
+        if selected_retraces:
+            ret_rows = [
+                {
+                    "Level": key,
+                    "Price ($)": round(levels["retracements"][key], 2),
+                    "vs Last (%)": round((levels["retracements"][key] / last_close - 1) * 100, 2),
+                }
+                for key in selected_retraces
+                if key in levels["retracements"]
+            ]
+            st.dataframe(pd.DataFrame(ret_rows), hide_index=True, use_container_width=True)
+        else:
+            st.caption("No retracement levels selected. Choose one or more in the sidebar to display them.")
 
 
 if __name__ == "__main__":
