@@ -221,6 +221,41 @@ def build_chart(
         )
     )
 
+    def _add_level_line(
+        y_val: float,
+        text: str,
+        color: str,
+        dash: str,
+        x_pos: float = 0.99,
+        yshift: int = 0,
+        width: float = 1.3,
+    ) -> None:
+        dash_map = {"solid": "solid", "dash": "dash", "dot": "dot"}
+        fig.add_shape(
+            type="line",
+            xref="paper",
+            x0=0.0,
+            x1=1.0,
+            yref="y",
+            y0=y_val,
+            y1=y_val,
+            line=dict(color=color, width=width, dash=dash_map.get(dash, "solid")),
+        )
+        fig.add_annotation(
+            xref="paper",
+            x=x_pos,
+            xanchor="right",
+            yref="y",
+            y=y_val,
+            yshift=yshift,
+            text=text,
+            showarrow=False,
+            bgcolor="rgba(255, 255, 255, 0.88)",
+            bordercolor=color,
+            borderwidth=1,
+            font=dict(size=11, color="#111827"),
+        )
+
     short_labels = {
         "0.382": "Ret 0.382",
         "0.500": "Ret 0.500",
@@ -241,23 +276,14 @@ def build_chart(
         val = levels["retracements"][key]
         color, dash, yshift = ret_styles.get(key, ("#94a3b8", "dot", 0))
         label = short_labels.get(key, f"Ret {key}")
-        fig.add_hline(
-            y=val,
-            line_dash=dash,
-            line_color=color,
-            line_width=1.3,
-            annotation_text=f"{label}: ${val:.2f}",
-            annotation_position="right",
-            annotation=dict(
-                xref="paper",
-                x=0.99,
-                xanchor="right",
-                yshift=yshift,
-                bgcolor="rgba(255, 255, 255, 0.88)",
-                bordercolor=color,
-                borderwidth=1,
-                font=dict(size=11, color="#111827"),
-            ),
+        _add_level_line(
+            y_val=val,
+            text=f"{label}: ${val:.2f}",
+            color=color,
+            dash=dash,
+            x_pos=0.99,
+            yshift=yshift,
+            width=1.3,
         )
 
     # Extensions on the right, slightly further left so they don't cover retracements
@@ -267,23 +293,14 @@ def build_chart(
             ("Ext 1.000", levels["ext_1000"], "#3b82f6", "dash", 10),
         ]
         for label, val, color, dash, yshift in ext_lines:
-            fig.add_hline(
-                y=val,
-                line_dash=dash,
-                line_color=color,
-                line_width=1.5,
-                annotation_text=f"{label}: ${val:.2f}",
-                annotation_position="right",
-                annotation=dict(
-                    xref="paper",
-                    x=0.82,
-                    xanchor="right",
-                    yshift=yshift,
-                    bgcolor="rgba(255, 255, 255, 0.88)",
-                    bordercolor=color,
-                    borderwidth=1,
-                    font=dict(size=11, color="#111827"),
-                ),
+            _add_level_line(
+                y_val=val,
+                text=f"{label}: ${val:.2f}",
+                color=color,
+                dash=dash,
+                x_pos=0.82,
+                yshift=yshift,
+                width=1.5,
             )
 
     fig.update_layout(
