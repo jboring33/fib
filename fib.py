@@ -221,12 +221,52 @@ def build_chart(
         )
     )
 
+    short_labels = {
+        "0.382": "Ret 0.382",
+        "0.500": "Ret 0.500",
+        "0.618": "Ret 0.618",
+        "0.786 (Invalidation)": "Ret 0.786 Inv",
+    }
+
+    # Right-side retracements (staggered slightly if close)
+    ret_styles = {
+        "0.382": ("#94a3b8", "dot", -10),
+        "0.500": ("#64748b", "dot", 10),
+        "0.618": ("#eab308", "dash", -10),
+        "0.786 (Invalidation)": ("#ef4444", "dash", 10),
+    }
+    for key in selected_retraces:
+        if key not in levels["retracements"]:
+            continue
+        val = levels["retracements"][key]
+        color, dash, yshift = ret_styles.get(key, ("#94a3b8", "dot", 0))
+        label = short_labels.get(key, f"Ret {key}")
+        fig.add_hline(
+            y=val,
+            line_dash=dash,
+            line_color=color,
+            line_width=1.3,
+            annotation_text=f"{label}: ${val:.2f}",
+            annotation_position="right",
+            annotation=dict(
+                xref="paper",
+                x=0.99,
+                xanchor="right",
+                yshift=yshift,
+                bgcolor="rgba(255, 255, 255, 0.88)",
+                bordercolor=color,
+                borderwidth=1,
+                font=dict(size=11, color="#111827"),
+            ),
+        )
+
+    # Extensions on the right, slightly further left so they don't cover retracements
     if show_extensions:
         ext_lines = [
-            ("Ext 0.618 (Tier 1)", levels["ext_0618"], "#10b981", "dot"),
-            ("Ext 1.000 (Tier 2)", levels["ext_1000"], "#3b82f6", "dash"),
+            ("Ext 0.618", levels["ext_0618"], "#10b981", "dot", -10),
+            ("Ext 1.000", levels["ext_1000"], "#3b82f6", "dash", 10),
         ]
-        for label, val, color, dash in ext_lines:
+        for label, val, color, dash, yshift in ext_lines:
             fig.add_hline(
                 y=val,
                 line_dash=dash,
@@ -234,27 +274,17 @@ def build_chart(
                 line_width=1.5,
                 annotation_text=f"{label}: ${val:.2f}",
                 annotation_position="right",
+                annotation=dict(
+                    xref="paper",
+                    x=0.82,
+                    xanchor="right",
+                    yshift=yshift,
+                    bgcolor="rgba(255, 255, 255, 0.88)",
+                    bordercolor=color,
+                    borderwidth=1,
+                    font=dict(size=11, color="#111827"),
+                ),
             )
-
-    ret_styles = {
-        "0.382": ("#94a3b8", "dot"),
-        "0.500": ("#64748b", "dot"),
-        "0.618": ("#eab308", "dash"),
-        "0.786 (Invalidation)": ("#ef4444", "dash"),
-    }
-    for key in selected_retraces:
-        if key not in levels["retracements"]:
-            continue
-        val = levels["retracements"][key]
-        color, dash = ret_styles.get(key, ("#94a3b8", "dot"))
-        fig.add_hline(
-            y=val,
-            line_dash=dash,
-            line_color=color,
-            line_width=1.3,
-            annotation_text=f"Ret {key}: ${val:.2f}",
-            annotation_position="left",
-        )
 
     fig.update_layout(
         title=f"{ticker} — Fibonacci A-B-C Tactical Chart",
@@ -262,6 +292,7 @@ def build_chart(
         yaxis_title="Price ($)",
         xaxis_rangeslider_visible=False,
         height=560,
+        margin=dict(l=65, r=30, t=70, b=50),
         hovermode="x unified",
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
