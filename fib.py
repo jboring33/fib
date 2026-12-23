@@ -3,8 +3,9 @@ fib.py — Standalone Fibonacci A-B-C Tactical Pacing & Profit-Taking App
 -----------------------------------------------------------------------
 Self-contained Streamlit app for charting a user-entered ticker, filtering
 out choppy markets with a Trend Clarity Gate, auto-suggesting A-B-C pivots,
-and reviewing 0.618 / 1.000 extension targets alongside user-selectable
-retracement and invalidation levels.
+toggling Heikin Ashi candles for visual pacing (while keeping Fibonacci math
+anchored to real OHLC/Close prices), and reviewing 0.618 / 1.000 extension
+targets alongside user-selectable retracement and invalidation levels.
 
 Includes Guided (step-by-step) and Quick modes.
 No config.json, no cross-repo imports, and no default ticker lists.
@@ -63,6 +64,40 @@ def fetch_history(ticker: str, period: str = "1y") -> pd.DataFrame:
     df.index = pd.to_datetime(df.index).tz_localize(None)
     df = df.dropna(subset=["Close"]).sort_index()
     return df
+
+
+def compute_heikin_ashi(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute Heikin Ashi candles for VISUAL PACING ONLY.
+    Do NOT use these values for Fibonacci pivot math, stops, or fills.
+    """
+    if not {"Open", "High", "Low", "Close"}.issubset(df.columns) or df.empty:
+        return pd.DataFrame()
+
+    o = df["Open"].astype(float).to_numpy()
+    h = df["High"].astype(float).to_numpy()
+    l = df["Low"].astype(float).to_numpy()
+    c = df["Close"].astype(float).to_numpy()
+
+    ha_close = (o + h + l + c) / 4.0
+    ha_open = np.empty_like(ha_close)
+    ha_open[0] = (o[0] + c[0]) / 2.0
+
+    for i in range(1, len(df)):
+        ha_open[i] = (ha_open[i - 1] + ha_close[i - 1]) / 2.0
+
+    ha_high = np.maximum.reduce([h, ha_open, ha_close])
+    ha_low = np.minimum.reduce([l, ha_open, ha_close])
+
+    return pd.DataFrame(
+        {
+            "Open": ha_open,
+            "High": ha_high,
+            "Low": ha_low,
+            "Close": ha_close,
+        },
+        index=df.index,
+    )
 
 
 def _nearest_index(dates: list, target_date) -> int:
@@ -140,7 +175,7 @@ def assess_trend_clarity(df: pd.DataFrame) -> dict:
 
 def auto_detect_abc(df: pd.DataFrame, preferred_state: str | None = None) -> dict:
     """
-    Auto-suggest A-B-C pivot dates and impulse direction from the lookback window.
+    Auto-suggest A-B-C pivot dates and impulse direction from real OHLC/Close data.
     Uses the Clarity Gate verdict when available; otherwise falls back to swing order.
     """
     highs = df["High"] if "High" in df.columns else df["Close"]
@@ -183,13 +218,7 @@ def compute_abc_levels(
     direction: str,
 ) -> dict:
     """
-    Compute A-B-C retracements and 0.618 / 1.000 extension targets.
-
-    - Bullish impulse (A -> B up, C pullback):
-        Extension targets project upward from C using |B - A|.
-        Retracements measure pullbacks inside the A -> B leg.
-    - Bearish impulse (A -> B down, C bounce):
-        Extension targets project downward from C using |A - B|.
+    Compute A-B-C retracements and 0.618 / 1.000 extension targets from real prices.
     """
     leg_ab = abs(price_b - price_a)
     is_bull = direction.startswith("Bullish")
@@ -225,6 +254,7 @@ def render_guided_workflow(
     ticker_entered: bool,
     df_ready: bool,
     clarity_state: str | None,
+    candle_mode: str,
     direction: str,
     snap_mode: str,
     selected_retraces: list,
@@ -255,12 +285,13 @@ def render_guided_workflow(
             )
 
     gate_status = clarity_state if clarity_state else "Waiting"
+    candle_tag = "HA (Visual)" if candle_mode.startswith("Heikin Ashi") else "Real OHLC"
 
     with st.expander("Guided Workflow (60-Second Routine)", expanded=True):
         c1, c2, c3, c4, c5, c6 = st.columns(6)
         c1.markdown(f"**1. Ticker**\n\n{'Loaded' if df_ready else 'Pending'}")
         c2.markdown(f"**2. Clarity Gate**\n\n{gate_status}")
-        c3.markdown(f"**3. Direction**\n\n{'Bullish' if is_bull else 'Bearish'}")
+        c3.markdown(f"**3. Candles**\n\n{candle_tag}")
         c4.markdown(f"**4. Auto Pivots**\n\n{'Set' if df_ready else 'Waiting'}")
         c5.markdown(f"**5. Snap / Levels**\n\n{snap_mode.split(' ')[0]} · {len(selected_retraces)}")
         c6.markdown("**6. Regime Gate**\n\nCheck `MP.py`")
@@ -268,8 +299,9 @@ def render_guided_workflow(
         st.markdown(
             "- **Step 1–2 (Filter First):** Let the Clarity Gate decide if the chart is trending or choppy. "
             "If it says **No Clear Direction**, treat Fibonacci lines as background context—not a green light.\n"
-            "- **Step 3–4 (Auto-Suggested A-B-C):** **A** marks the start of the leg, **B** marks the thrust peak/trough, "
-            "and **C** marks the suggested pullback/bounce date. Nudge the dates only if you spot a cleaner swing.\n"
+            "- **Step 3–4 (Visual Pacing vs. Pivots):** Use **Heikin Ashi (Visual Only)** to smooth momentum "
+            "while picking dates, but keep pivot price snapping on **Real Close** or **High / Low (Auto)** so "
+            "targets stay grounded in actual market trades.\n"
             "- **Step 5–6 (Risk & Execution):** Confirm your **0.786 invalidation** level and verify your regime/cash-park "
             "rule in `MP.py` before pacing entries or trims."
         )
@@ -287,7 +319,9 @@ def render_guided_workflow(
 
 
 def build_chart(
-    df: pd.DataFrame,
+    df_real: pd.DataFrame,
+    df_display: pd.DataFrame,
+    candle_mode: str,
     ticker: str,
     date_a: pd.Timestamp,
     price_a: float,
@@ -300,29 +334,30 @@ def build_chart(
     show_extensions: bool,
 ) -> go.Figure:
     fig = go.Figure()
+    is_ha = candle_mode.startswith("Heikin Ashi")
 
-    if {"Open", "High", "Low", "Close"}.issubset(df.columns):
+    if {"Open", "High", "Low", "Close"}.issubset(df_display.columns):
         fig.add_trace(
             go.Candlestick(
-                x=df.index,
-                open=df["Open"],
-                high=df["High"],
-                low=df["Low"],
-                close=df["Close"],
-                name=ticker,
+                x=df_display.index,
+                open=df_display["Open"],
+                high=df_display["High"],
+                low=df_display["Low"],
+                close=df_display["Close"],
+                name=f"{ticker} ({'HA Visual' if is_ha else 'Real OHLC'})",
             )
         )
     else:
         fig.add_trace(
             go.Scatter(
-                x=df.index,
-                y=df["Close"],
+                x=df_real.index,
+                y=df_real["Close"],
                 mode="lines",
-                name=ticker,
+                name=f"{ticker} (Close)",
             )
         )
 
-    # A -> B -> C pivot path
+    # A -> B -> C pivot path anchored to real snapped prices
     fig.add_trace(
         go.Scatter(
             x=[date_a, date_b, date_c],
@@ -332,7 +367,7 @@ def build_chart(
             textposition="top center",
             line=dict(color="#f59e0b", width=2.5, dash="dash"),
             marker=dict(size=10, color="#f59e0b"),
-            name="A-B-C Pivots",
+            name="A-B-C Pivots (Real Price)",
         )
     )
 
@@ -416,8 +451,9 @@ def build_chart(
                 width=1.5,
             )
 
+    mode_suffix = "Heikin Ashi (Display Only)" if is_ha else "Real OHLC"
     fig.update_layout(
-        title=f"{ticker} — Fibonacci A-B-C Tactical Chart",
+        title=f"{ticker} — Fibonacci A-B-C Tactical Chart [{mode_suffix}]",
         xaxis_title="Date",
         yaxis_title="Price ($)",
         xaxis_rangeslider_visible=False,
@@ -433,8 +469,8 @@ def main() -> None:
     st.set_page_config(page_title="Fibonacci A-B-C Pacing (fib.py)", layout="wide")
     st.title("Fibonacci A-B-C Tactical Chart (Standalone)")
     st.caption(
-        "Filters out chop first, auto-suggests A-B-C direction and pivots, and maps "
-        "0.618 / 1.000 extension targets. Decoupled from MP config.json and trend modules."
+        "Filters out chop first, supports Heikin Ashi display-only candle smoothing, "
+        "and anchors A-B-C pivots + 0.618 / 1.000 targets to real market prices."
     )
 
     if "session_tickers" not in st.session_state:
@@ -471,12 +507,20 @@ def main() -> None:
     period_label = st.sidebar.selectbox("Lookback Window", list(PERIOD_OPTIONS.keys()), index=1)
     period = PERIOD_OPTIONS[period_label]
 
+    candle_mode = st.sidebar.radio(
+        "Candle Display Mode",
+        options=["Real OHLC", "Heikin Ashi (Visual Only)"],
+        index=0,
+        help="Heikin Ashi smooths candle noise for visual pacing only; pivot prices stay tied to real Close or High/Low.",
+    )
+
     if not ticker_input:
         if is_guided:
             render_guided_workflow(
                 ticker_entered=False,
                 df_ready=False,
                 clarity_state=None,
+                candle_mode=candle_mode,
                 direction="Bullish",
                 snap_mode="High / Low (Auto)",
                 selected_retraces=DEFAULT_RETRACE_SELECTION,
@@ -506,7 +550,11 @@ def main() -> None:
         st.session_state["session_tickers"].insert(0, ticker_input)
         st.session_state["session_tickers"] = st.session_state["session_tickers"][:10]
 
-    # Step 2: Trend Clarity Gate
+    ha_df = compute_heikin_ashi(df)
+    is_ha_mode = candle_mode.startswith("Heikin Ashi") and not ha_df.empty
+    df_display = ha_df if is_ha_mode else df
+
+    # Step 2: Trend Clarity Gate (always computed on real market data)
     clarity = assess_trend_clarity(df)
     is_choppy = clarity["state"] == "Choppy"
 
@@ -519,7 +567,13 @@ def main() -> None:
         else:
             st.warning(gate_msg)
 
-    # Sidebar: Auto-suggested A-B-C pivots
+        if is_ha_mode:
+            st.caption(
+                "Display mode: **Heikin Ashi (Visual Only)** — candles are smoothed for momentum pacing, "
+                "while pivot prices and Fibonacci targets remain anchored to real market trades."
+            )
+
+    # Sidebar: Auto-suggested A-B-C pivots (anchored to real OHLC/Close)
     st.sidebar.markdown("---")
     st.sidebar.header("2–4. A-B-C Pivots")
 
@@ -550,9 +604,10 @@ def main() -> None:
     ts_c = dates[_nearest_index(dates, d_c)]
 
     snap_mode = st.sidebar.selectbox(
-        "Snap Pivot Prices To",
-        options=["Close", "High / Low (Auto)", "Manual Override"],
-        index=1,
+        "Snap Pivot Prices To (Real Market)",
+        options=["High / Low (Auto)", "Close", "Manual Override"],
+        index=0,
+        help="Always snaps to real traded prices (not Heikin Ashi averages) unless overridden manually.",
     )
 
     if snap_mode == "Close":
@@ -600,6 +655,7 @@ def main() -> None:
             ticker_entered=True,
             df_ready=True,
             clarity_state=clarity["state"],
+            candle_mode=candle_mode,
             direction=direction,
             snap_mode=snap_mode,
             selected_retraces=selected_retraces,
@@ -609,15 +665,15 @@ def main() -> None:
             invalidation_val=invalidation_val,
         )
 
-    # Top KPI summary
+    # Top KPI summary (real last close)
     last_close = float(df["Close"].iloc[-1])
     prev_close = float(df["Close"].iloc[-2]) if len(df) >= 2 else last_close
     pct_change = ((last_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric(f"{ticker_input} Last Close", f"${last_close:.2f}", f"{pct_change:+.2f}%")
+    m1.metric(f"{ticker_input} Real Close", f"${last_close:.2f}", f"{pct_change:+.2f}%")
     m2.metric("Clarity Gate", clarity["state"], f"Eff {clarity['efficiency']:.2f}")
-    m3.metric("Pivot A / B / C", f"${price_a:.2f} / ${price_b:.2f} / ${price_c:.2f}")
+    m3.metric("Pivot A / B / C (Real)", f"${price_a:.2f} / ${price_b:.2f} / ${price_c:.2f}")
     m4.metric(
         "Invalidation (0.786 Ret)",
         f"${invalidation_val:.2f}" if invalidation_val is not None else "N/A",
@@ -628,7 +684,9 @@ def main() -> None:
     active_extensions = False if (is_choppy and not show_fib_when_choppy) else show_extensions
 
     fig = build_chart(
-        df=df,
+        df_real=df,
+        df_display=df_display,
+        candle_mode=candle_mode,
         ticker=ticker_input,
         date_a=ts_a,
         price_a=price_a,
@@ -657,12 +715,12 @@ def main() -> None:
             {
                 "Tier": "Tier 1 (0.618)",
                 "Level ($)": round(levels["ext_0618"], 2),
-                "vs Last (%)": round((levels["ext_0618"] / last_close - 1) * 100, 2),
+                "vs Real Close (%)": round((levels["ext_0618"] / last_close - 1) * 100, 2),
             },
             {
                 "Tier": "Tier 2 (1.000)",
                 "Level ($)": round(levels["ext_1000"], 2),
-                "vs Last (%)": round((levels["ext_1000"] / last_close - 1) * 100, 2),
+                "vs Real Close (%)": round((levels["ext_1000"] / last_close - 1) * 100, 2),
             },
         ]
         st.dataframe(pd.DataFrame(ext_rows), hide_index=True, use_container_width=True)
@@ -674,7 +732,7 @@ def main() -> None:
                 {
                     "Level": key,
                     "Price ($)": round(levels["retracements"][key], 2),
-                    "vs Last (%)": round((levels["retracements"][key] / last_close - 1) * 100, 2),
+                    "vs Real Close (%)": round((levels["retracements"][key] / last_close - 1) * 100, 2),
                 }
                 for key in selected_retraces
                 if key in levels["retracements"]
