@@ -1,9 +1,10 @@
 """
 fib.py — Standalone Fibonacci A-B-C Tactical Pacing & Profit-Taking App
 -----------------------------------------------------------------------
-Self-contained Streamlit app for charting a user-entered ticker, setting
-A-B-C pivots, and reviewing 0.618 / 1.000 extension targets alongside
-user-selectable retracement and invalidation levels.
+Self-contained Streamlit app for charting a user-entered ticker, filtering
+out choppy markets with a Trend Clarity Gate, auto-suggesting A-B-C pivots,
+and reviewing 0.618 / 1.000 extension targets alongside user-selectable
+retracement and invalidation levels.
 
 Includes Guided (step-by-step) and Quick modes.
 No config.json, no cross-repo imports, and no default ticker lists.
@@ -71,6 +72,110 @@ def _nearest_index(dates: list, target_date) -> int:
     return int(np.argmin(diffs))
 
 
+def assess_trend_clarity(df: pd.DataFrame) -> dict:
+    """
+    Noise filter to separate clean directional setups from chop:
+      1. Price vs. 50-day SMA (trend side)
+      2. 50-day SMA slope over ~20 trading days (trend persistence)
+      3. Efficiency ratio over the last 60 bars: |net move| / path length
+    """
+    close = df["Close"].dropna()
+    if len(close) < 60:
+        return {
+            "state": "Choppy",
+            "label": "No Clear Direction (Need 60+ Bars)",
+            "confidence": "Low",
+            "efficiency": 0.0,
+            "reasons": ["Not enough history for a reliable trend filter."],
+        }
+
+    sma50 = close.rolling(50).mean()
+    last_close = float(close.iloc[-1])
+    last_sma = float(sma50.iloc[-1])
+    prev_sma = float(sma50.iloc[-21]) if len(sma50) >= 21 else last_sma
+
+    sma_slope_pct = ((last_sma - prev_sma) / prev_sma * 100.0) if prev_sma else 0.0
+
+    lookback = close.iloc[-60:]
+    net_move = abs(float(lookback.iloc[-1]) - float(lookback.iloc[0]))
+    path_len = float(lookback.diff().abs().sum()) or 1.0
+    efficiency = net_move / path_len
+
+    above_sma = last_close > last_sma * 1.01
+    below_sma = last_close < last_sma * 0.99
+    rising_sma = sma_slope_pct > 1.0
+    falling_sma = sma_slope_pct < -1.0
+    not_choppy = efficiency >= 0.25
+
+    reasons = [
+        "Price above 50-DMA" if above_sma else "Price below 50-DMA" if below_sma else "Price hugging 50-DMA",
+        f"50-DMA slope: {sma_slope_pct:+.1f}% (20d)",
+        f"Cleanliness: {efficiency:.2f}" + (" (clean)" if not_choppy else " (choppy/range)"),
+    ]
+
+    if above_sma and rising_sma and not_choppy:
+        return {
+            "state": "Bullish",
+            "label": "Clear Bullish Setup",
+            "confidence": "High",
+            "efficiency": efficiency,
+            "reasons": reasons,
+        }
+    if below_sma and falling_sma and not_choppy:
+        return {
+            "state": "Bearish",
+            "label": "Clear Bearish Setup",
+            "confidence": "High",
+            "efficiency": efficiency,
+            "reasons": reasons,
+        }
+    return {
+        "state": "Choppy",
+        "label": "No Clear Direction (Stand Aside)",
+        "confidence": "Low",
+        "efficiency": efficiency,
+        "reasons": reasons,
+    }
+
+
+def auto_detect_abc(df: pd.DataFrame, preferred_state: str | None = None) -> dict:
+    """
+    Auto-suggest A-B-C pivot dates and impulse direction from the lookback window.
+    Uses the Clarity Gate verdict when available; otherwise falls back to swing order.
+    """
+    highs = df["High"] if "High" in df.columns else df["Close"]
+    lows = df["Low"] if "Low" in df.columns else df["Close"]
+
+    idx_high = highs.idxmax()
+    idx_low = lows.idxmin()
+
+    if preferred_state == "Bullish":
+        is_bull = True
+    elif preferred_state == "Bearish":
+        is_bull = False
+    else:
+        is_bull = idx_low < idx_high
+
+    if is_bull:
+        after_b = lows.loc[idx_high:]
+        idx_c = after_b.idxmin() if len(after_b) > 1 else df.index[-1]
+        return {
+            "direction": "Bullish (A Low -> B High -> C Pullback)",
+            "date_a": idx_low.date(),
+            "date_b": idx_high.date(),
+            "date_c": idx_c.date(),
+        }
+
+    after_b = highs.loc[idx_low:]
+    idx_c = after_b.idxmax() if len(after_b) > 1 else df.index[-1]
+    return {
+        "direction": "Bearish (A High -> B Low -> C Bounce)",
+        "date_a": idx_high.date(),
+        "date_b": idx_low.date(),
+        "date_c": idx_c.date(),
+    }
+
+
 def compute_abc_levels(
     price_a: float,
     price_b: float,
@@ -119,6 +224,7 @@ def compute_abc_levels(
 def render_guided_workflow(
     ticker_entered: bool,
     df_ready: bool,
+    clarity_state: str | None,
     direction: str,
     snap_mode: str,
     selected_retraces: list,
@@ -127,45 +233,54 @@ def render_guided_workflow(
     price_c: float | None,
     invalidation_val: float | None,
 ) -> None:
-    """Render a compact 6-step guided coach and sanity checks."""
+    """Render a compact 6-step guided coach aligned with the Clarity Gate."""
     is_bull = direction.startswith("Bullish")
     structure_ok = False
-    structure_note = "Load a ticker to verify A-B-C structure."
+    structure_note = "Load a ticker to verify auto-suggested A-B-C structure."
 
     if price_a is not None and price_b is not None and price_c is not None:
         if is_bull:
             structure_ok = (price_b > price_a) and (price_c >= price_a)
             structure_note = (
-                "Looks clean: B > A and C holds above A."
+                "Clean bullish shape: B > A and C holds at or above A."
                 if structure_ok
-                else "Check pivots: bullish setups usually have B > A and C >= A (otherwise re-anchor)."
+                else "Review pivots: bullish setups usually have B > A and C >= A (adjust dates if needed)."
             )
         else:
             structure_ok = (price_b < price_a) and (price_c <= price_a)
             structure_note = (
-                "Looks clean: B < A and C stays below A."
+                "Clean bearish shape: B < A and C stays at or below A."
                 if structure_ok
-                else "Check pivots: bearish setups usually have B < A and C <= A (otherwise re-anchor)."
+                else "Review pivots: bearish setups usually have B < A and C <= A (adjust dates if needed)."
             )
+
+    gate_status = clarity_state if clarity_state else "Waiting"
 
     with st.expander("Guided Workflow (60-Second Routine)", expanded=True):
         c1, c2, c3, c4, c5, c6 = st.columns(6)
-        c1.markdown(f"**1. Ticker**\n\n{'Done' if df_ready else 'Pending'}")
-        c2.markdown(f"**2. Direction**\n\n{'Bullish' if is_bull else 'Bearish'}")
-        c3.markdown(f"**3. A-B-C Dates**\n\n{'Set' if df_ready else 'Waiting'}")
-        c4.markdown(f"**4. Snap Mode**\n\n{snap_mode.split(' ')[0]}")
-        c5.markdown(f"**5. Retraces**\n\n{len(selected_retraces)} selected")
-        c6.markdown(f"**6. Check Gate**\n\nConfirm `app.py` regime")
+        c1.markdown(f"**1. Ticker**\n\n{'Loaded' if df_ready else 'Pending'}")
+        c2.markdown(f"**2. Clarity Gate**\n\n{gate_status}")
+        c3.markdown(f"**3. Direction**\n\n{'Bullish' if is_bull else 'Bearish'}")
+        c4.markdown(f"**4. Auto Pivots**\n\n{'Set' if df_ready else 'Waiting'}")
+        c5.markdown(f"**5. Snap / Levels**\n\n{snap_mode.split(' ')[0]} · {len(selected_retraces)}")
+        c6.markdown("**6. Regime Gate**\n\nCheck `app.py`")
 
         st.markdown(
-            "- **A (Impulse Start):** Prior swing low (bullish) or high (bearish) after a base/flush.\n"
-            "- **B (Impulse End):** Peak/trough of the first thrust before momentum stalls.\n"
-            "- **C (Anchor/Pullback):** Where the counter-move settles; use **High/Low (Auto)** consistently unless wicks are noisy.\n"
-            "- **Discipline Rule:** Confirm your regime/cash-park gate in `app.py` before pacing entries or trims."
+            "- **Step 1–2 (Filter First):** Let the Clarity Gate decide if the chart is trending or choppy. "
+            "If it says **No Clear Direction**, treat Fibonacci lines as background context—not a green light.\n"
+            "- **Step 3–4 (Auto-Suggested A-B-C):** **A** marks the start of the leg, **B** marks the thrust peak/trough, "
+            "and **C** marks the suggested pullback/bounce date. Nudge the dates only if you spot a cleaner swing.\n"
+            "- **Step 5–6 (Risk & Execution):** Confirm your **0.786 invalidation** level and verify your regime/cash-park "
+            "rule in `app.py` before pacing entries or trims."
         )
 
         if ticker_entered and df_ready and invalidation_val is not None:
-            if structure_ok:
+            if clarity_state == "Choppy":
+                st.info(
+                    f"Chop filter active: showing reference levels only. If you still trade this setup, "
+                    f"watch **0.786 invalidation** near **${invalidation_val:.2f}**."
+                )
+            elif structure_ok:
                 st.success(f"{structure_note} Watch **0.786 invalidation** near **${invalidation_val:.2f}**.")
             else:
                 st.warning(structure_note)
@@ -263,7 +378,6 @@ def build_chart(
         "0.786 (Invalidation)": "Ret 0.786 Inv",
     }
 
-    # Right-side retracements (staggered slightly if close)
     ret_styles = {
         "0.382": ("#94a3b8", "dot", -10),
         "0.500": ("#64748b", "dot", 10),
@@ -286,7 +400,6 @@ def build_chart(
             width=1.3,
         )
 
-    # Extensions on the right, slightly further left so they don't cover retracements
     if show_extensions:
         ext_lines = [
             ("Ext 0.618", levels["ext_0618"], "#10b981", "dot", -10),
@@ -320,8 +433,8 @@ def main() -> None:
     st.set_page_config(page_title="Fibonacci A-B-C Pacing (fib.py)", layout="wide")
     st.title("Fibonacci A-B-C Tactical Chart (Standalone)")
     st.caption(
-        "Enter any ticker to chart, set A-B-C pivots, and review 0.618 / 1.000 profit targets. "
-        "Decoupled from MP config.json and trend modules."
+        "Filters out chop first, auto-suggests A-B-C direction and pivots, and maps "
+        "0.618 / 1.000 extension targets. Decoupled from MP config.json and trend modules."
     )
 
     if "session_tickers" not in st.session_state:
@@ -333,11 +446,11 @@ def main() -> None:
         "Execution Style",
         options=["Guided (Step-by-Step)", "Quick Method"],
         index=0,
-        help="Guided shows the 6-step coach and structure checks; Quick Method hides coaching for fast chart checks.",
+        help="Guided shows the Clarity Gate, 6-step coach, and structure checks; Quick Method hides coaching.",
     )
     is_guided = workflow_mode.startswith("Guided")
 
-    # Sidebar: ticker entry & chart horizon
+    # Sidebar: Ticker entry & horizon
     st.sidebar.markdown("---")
     st.sidebar.header("1. Ticker & Data")
     ticker_input = st.sidebar.text_input(
@@ -363,6 +476,7 @@ def main() -> None:
             render_guided_workflow(
                 ticker_entered=False,
                 df_ready=False,
+                clarity_state=None,
                 direction="Bullish",
                 snap_mode="High / Low (Auto)",
                 selected_retraces=DEFAULT_RETRACE_SELECTION,
@@ -373,7 +487,7 @@ def main() -> None:
             )
         st.info(
             "Step 1: Type a ticker symbol in the sidebar (for example, `SPY`, `QQQ`, `VUG`, or `IAU`) "
-            "to load price data and set your A-B-C pivots."
+            "to run the Clarity Gate and auto-detect A-B-C pivots."
         )
         return
 
@@ -392,29 +506,44 @@ def main() -> None:
         st.session_state["session_tickers"].insert(0, ticker_input)
         st.session_state["session_tickers"] = st.session_state["session_tickers"][:10]
 
-    # Sidebar: A-B-C pivot selection
+    # Step 2: Trend Clarity Gate
+    clarity = assess_trend_clarity(df)
+    is_choppy = clarity["state"] == "Choppy"
+
+    if is_guided:
+        gate_msg = f"**Clarity Gate:** {clarity['label']} — " + " • ".join(clarity["reasons"])
+        if clarity["state"] == "Bullish":
+            st.success(gate_msg)
+        elif clarity["state"] == "Bearish":
+            st.error(gate_msg)
+        else:
+            st.warning(gate_msg)
+
+    # Sidebar: Auto-suggested A-B-C pivots
     st.sidebar.markdown("---")
     st.sidebar.header("2–4. A-B-C Pivots")
+
+    preferred_state = clarity["state"] if clarity["state"] in ("Bullish", "Bearish") else None
+    auto_suggest = auto_detect_abc(df, preferred_state=preferred_state)
+    dir_options = [
+        "Bullish (A Low -> B High -> C Pullback)",
+        "Bearish (A High -> B Low -> C Bounce)",
+    ]
+    default_dir_idx = 0 if auto_suggest["direction"].startswith("Bullish") else 1
+
     direction = st.sidebar.radio(
-        "Impulse Direction",
-        options=[
-            "Bullish (A Low -> B High -> C Pullback)",
-            "Bearish (A High -> B Low -> C Bounce)",
-        ],
-        index=0,
+        "Impulse Direction (auto-suggested)",
+        options=dir_options,
+        index=default_dir_idx,
     )
 
     dates = list(df.index)
     min_d = dates[0].date()
     max_d = dates[-1].date()
 
-    default_a_idx = max(0, len(dates) // 3)
-    default_b_idx = max(1, (2 * len(dates)) // 3)
-    default_c_idx = len(dates) - 1
-
-    d_a = st.sidebar.date_input("A Date", value=dates[default_a_idx].date(), min_value=min_d, max_value=max_d)
-    d_b = st.sidebar.date_input("B Date", value=dates[default_b_idx].date(), min_value=min_d, max_value=max_d)
-    d_c = st.sidebar.date_input("C Date", value=dates[default_c_idx].date(), min_value=min_d, max_value=max_d)
+    d_a = st.sidebar.date_input("A Date (auto-suggested)", value=auto_suggest["date_a"], min_value=min_d, max_value=max_d)
+    d_b = st.sidebar.date_input("B Date (auto-suggested)", value=auto_suggest["date_b"], min_value=min_d, max_value=max_d)
+    d_c = st.sidebar.date_input("C Date (auto-suggested)", value=auto_suggest["date_c"], min_value=min_d, max_value=max_d)
 
     ts_a = dates[_nearest_index(dates, d_a)]
     ts_b = dates[_nearest_index(dates, d_b)]
@@ -448,9 +577,14 @@ def main() -> None:
     else:
         price_a, price_b, price_c = default_p_a, default_p_b, default_p_c
 
-    # Sidebar: Levels selection
+    # Sidebar: Levels & noise gate override
     st.sidebar.markdown("---")
     st.sidebar.header("5. Levels Display")
+    show_fib_when_choppy = st.sidebar.checkbox(
+        "Show Fib levels even when choppy",
+        value=False,
+        help="By default, Fibonacci targets hide when the Clarity Gate flags a choppy/sideways market.",
+    )
     show_extensions = st.sidebar.checkbox("Show Extension Targets (0.618 / 1.000)", value=True)
     selected_retraces = st.sidebar.multiselect(
         "Retracement Levels",
@@ -465,6 +599,7 @@ def main() -> None:
         render_guided_workflow(
             ticker_entered=True,
             df_ready=True,
+            clarity_state=clarity["state"],
             direction=direction,
             snap_mode=snap_mode,
             selected_retraces=selected_retraces,
@@ -481,14 +616,17 @@ def main() -> None:
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(f"{ticker_input} Last Close", f"${last_close:.2f}", f"{pct_change:+.2f}%")
-    m2.metric("Pivot A / B / C", f"${price_a:.2f} / ${price_b:.2f} / ${price_c:.2f}")
-    m3.metric("A-B Leg Size", f"${levels['leg_ab']:.2f}")
+    m2.metric("Clarity Gate", clarity["state"], f"Eff {clarity['efficiency']:.2f}")
+    m3.metric("Pivot A / B / C", f"${price_a:.2f} / ${price_b:.2f} / ${price_c:.2f}")
     m4.metric(
         "Invalidation (0.786 Ret)",
         f"${invalidation_val:.2f}" if invalidation_val is not None else "N/A",
     )
 
-    # Chart
+    # Gate Fib overlays during chop unless explicitly enabled
+    active_retraces = [] if (is_choppy and not show_fib_when_choppy) else selected_retraces
+    active_extensions = False if (is_choppy and not show_fib_when_choppy) else show_extensions
+
     fig = build_chart(
         df=df,
         ticker=ticker_input,
@@ -499,10 +637,16 @@ def main() -> None:
         date_c=ts_c,
         price_c=price_c,
         levels=levels,
-        selected_retraces=selected_retraces,
-        show_extensions=show_extensions,
+        selected_retraces=active_retraces,
+        show_extensions=active_extensions,
     )
     st.plotly_chart(fig, use_container_width=True)
+
+    if is_choppy and not show_fib_when_choppy:
+        st.caption(
+            "Fibonacci targets are hidden while the Clarity Gate reads **Choppy / Stand Aside**. "
+            "Toggle **Show Fib levels even when choppy** in the sidebar to inspect reference levels."
+        )
 
     # Profit-taking & retracement tables
     col_left, col_right = st.columns(2)
