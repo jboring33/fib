@@ -263,7 +263,7 @@ def render_guided_workflow(
         c3.markdown(f"**3. Direction**\n\n{'Bullish' if is_bull else 'Bearish'}")
         c4.markdown(f"**4. Auto Pivots**\n\n{'Set' if df_ready else 'Waiting'}")
         c5.markdown(f"**5. Snap / Levels**\n\n{snap_mode.split(' ')[0]} · {len(selected_retraces)}")
-        c6.markdown("**6. Regime Gate**\n\nCheck `app.py`")
+        c6.markdown("**6. Regime Gate**\n\nCheck `MP.py`")
 
         st.markdown(
             "- **Step 1–2 (Filter First):** Let the Clarity Gate decide if the chart is trending or choppy. "
@@ -271,7 +271,7 @@ def render_guided_workflow(
             "- **Step 3–4 (Auto-Suggested A-B-C):** **A** marks the start of the leg, **B** marks the thrust peak/trough, "
             "and **C** marks the suggested pullback/bounce date. Nudge the dates only if you spot a cleaner swing.\n"
             "- **Step 5–6 (Risk & Execution):** Confirm your **0.786 invalidation** level and verify your regime/cash-park "
-            "rule in `app.py` before pacing entries or trims."
+            "rule in `MP.py` before pacing entries or trims."
         )
 
         if ticker_entered and df_ready and invalidation_val is not None:
